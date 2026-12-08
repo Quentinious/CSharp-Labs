@@ -17,9 +17,8 @@ internal class Program
             }
             catch (Exception ex)
             {
-                // Connection strings/passwords must not appear in error output.
                 Console.Error.WriteLine(ex is ArgumentException or InvalidOperationException
-                    ? ex.Message : $"Ошибка PostgreSQL ({ex.GetType().Name}). Проверьте подключение и схему БД.");
+                    ? ex.Message : $"Ошибка PostgreSQL ({ex.GetType().Name})");
                 Environment.ExitCode = 1;
             }
             return;
@@ -54,10 +53,9 @@ internal class Program
         if ((resume && (args.Length != 2 || !Guid.TryParse(args[1], out id))) ||
             (!resume && args.Length != 1))
         {
-            throw new ArgumentException("Использование: --new-semester | --resume-semester <UUID> | --list-semesters");
+            throw new ArgumentException("");
         }
-
-        // These are application modes, not configuration command-line key/value pairs.
+        
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         var connectionString = builder.Configuration.GetConnectionString("Postgres");
@@ -89,7 +87,7 @@ internal class Program
             }
             if (!state.CanResume)
             {
-                throw new InvalidOperationException("Семестр завершён или студент вылетел. Продолжение невозможно.");
+                throw new InvalidOperationException("Семестр завершён или студент вылетел");
             }
             session = new SemesterSession(state);
         }
@@ -101,7 +99,7 @@ internal class Program
 
         var current = session.CaptureState();
         Console.WriteLine($"Семестр: {current.Id}; следующий день: {current.NextDay}");
-        Console.WriteLine("Любая клавиша или Ctrl+C — остановка. Дни нумеруются от 0 до 99.");
+        Console.WriteLine(" клавиша или Ctrl+C остановка");
         builder.Services.AddSingleton(repository);
         builder.Services.AddSingleton(new PersistentSimulationService(repository, session));
         builder.Services.AddHostedService<PersistentSimulationWorker>();

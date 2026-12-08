@@ -33,12 +33,11 @@ internal sealed class PersistentSimulationWorker : BackgroundService
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // The last committed day stays resumable; an interrupted transaction rolls back.
+          
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Не удалось сохранить день ({ex.GetType().Name}). " +
-                "Симуляция остановлена. Продолжите с последнего сохранения в БД.");
+            Console.Error.WriteLine($"Не удалось сохранить день ({ex.GetType().Name})");
             Environment.ExitCode = 1;
             _lifetime.StopApplication();
         }
