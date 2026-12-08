@@ -2,8 +2,6 @@ using System.Security.Cryptography;
 
 namespace Csharp;
 
-// SplitMix64 v1: the entire generator state is one 64-bit integer.
-// This implementation does not depend on System.Random's internal algorithm.
 internal sealed class StatefulRandomSource : IRandomSource
 {
     public long State { get; private set; }
@@ -22,7 +20,6 @@ internal sealed class StatefulRandomSource : IRandomSource
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxValue);
         var bound = (ulong)maxValue;
-        // Rejection sampling avoids modulo bias.
         var threshold = unchecked(0UL - bound) % bound;
         ulong value;
         do

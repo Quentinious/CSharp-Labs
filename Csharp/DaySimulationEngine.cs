@@ -49,7 +49,6 @@ internal sealed class DaySimulationEngine
         ValidateAttendance(attendance);
         
         var dayResult = new DayResult(day);
-        _pleasure++;
         
         foreach (var teacher in _teachers)
         {
@@ -58,24 +57,18 @@ internal sealed class DaySimulationEngine
             var lessonResult = new LessonResult(attended, asked);
             dayResult.Add(teacher.Subject, lessonResult);
 
-            if (!attended)
+            if (lessonResult.CausesExpulsion)
             {
-                _pleasure++;
-                if (asked)
-                {
-                    _pleasure = 0;
-                    _expelled = true;
-                    _history.Add(dayResult);
-                    _nextDay++;
-                    return new DaySimulationResult(day, 0, 0, true);
-                }
+                break;
             }
         }
 
         _history.Add(dayResult);
         _nextDay++;
-        var averagePleasure = (double)_pleasure / _nextDay;
-        return new DaySimulationResult(day, _pleasure, averagePleasure, false);
+        var result = dayResult.GetSimulationResult(_pleasure);
+        _pleasure = result.TotalPleasure;
+        _expelled = result.Expelled;
+        return result;
     }
 
     private static void ValidateAttendance(bool[]? attendance)

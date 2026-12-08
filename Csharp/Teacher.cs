@@ -24,6 +24,11 @@ class Teacher
     }
     public double GetAskProbability(int day, StudentHistory history)
     {
+        return GetAskProbability(day, subject => history.WasActuallyAsked(day - 1, subject));
+    }
+
+    private double GetAskProbability(int day, Func<Subject, bool> wasAskedYesterday)
+    {
         if (Rule == TeacherRule.Check50)
         {
             return 0.5;
@@ -36,7 +41,7 @@ class Teacher
 
         if (Rule == TeacherRule.DependA)
         {
-            var askedA = history.WasActuallyAsked(day - 1, DependA);
+            var askedA = wasAskedYesterday(DependA);
             if (askedA)
             {
                 return 1.0;
@@ -45,14 +50,19 @@ class Teacher
             return 0.0;
         }
 
-        var askedDependA = history.WasActuallyAsked(day - 1, DependA);
-        var askedDependB = history.WasActuallyAsked(day - 1, DependB);
+        var askedDependA = wasAskedYesterday(DependA);
+        var askedDependB = wasAskedYesterday(DependB);
         return askedDependA != askedDependB ? 1.0 : 0.0;
     }
 
     public bool WillAsk(int day, StudentHistory history, IRandomSource rand)
     {
-        var probability = GetAskProbability(day, history);
+        return WillAsk(day, subject => history.WasActuallyAsked(day - 1, subject), rand);
+    }
+
+    internal bool WillAsk(int day, Func<Subject, bool> wasAskedYesterday, IRandomSource rand)
+    {
+        var probability = GetAskProbability(day, wasAskedYesterday);
 
         if (probability == 0.0)
         {

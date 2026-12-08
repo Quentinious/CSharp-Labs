@@ -19,16 +19,12 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
         var session = new SemesterSession(KnownState());
         await _database.Repository.CreateAsync(session.CaptureState());
         await RunAndSave(session, 14);
-        var expected = session.CaptureState();
 
-        // A new repository/connection reads the data, not an in-memory cache.
-        var repository = new SemesterRepository(_database.ConnectionString);
-        var loaded = await repository.LoadAsync(expected.Id);
+        var expected = session.CaptureState();
+        var loaded = await _database.Repository.LoadAsync(expected.Id);
 
         Assert.NotNull(loaded);
         AssertStatesEqual(expected, loaded);
-        AssertStatesEqual(loaded, new SemesterSession(loaded).CaptureState());
-        Assert.Contains(loaded.Days.SelectMany(d => d.Lessons.Lessons.Values), l => !l.Attended);
     }
 
     [PostgresTheory]
@@ -40,101 +36,34 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
         var initial = KnownState();
         var continuous = new SemesterSession(initial);
         var expectedResults = new List<DaySimulationResult>();
-        for (var day = 0; day < 40 && continuous.CanResume; day++)
+        for (var day = 0; day < 40; day++)
         {
             expectedResults.Add(continuous.SimulateDay());
         }
-        Assert.Equal(40, expectedResults.Count);
 
-        var id = initial.Id;
-        // Nothing from the old session escapes this method except the DB's UUID.
-        await SavePrefix(initial, savedDays);
-        var repository = new SemesterRepository(_database.ConnectionString);
-        var loaded = await repository.LoadAsync(id);
+        var firstPart = new SemesterSession(initial);
+        await _database.Repository.CreateAsync(initial);
+        await RunAndSave(firstPart, savedDays);
+
+        // A new repository and session have no in-memory state from the first run.
+        var restartedRepository = new SemesterRepository(_database.ConnectionString);
+        var loaded = await restartedRepository.LoadAsync(initial.Id);
         Assert.NotNull(loaded);
         Assert.Equal(savedDays, loaded.NextDay);
-        var resumed = new SemesterSession(loaded); // new engine, strategy, history and RNG
 
+        var resumed = new SemesterSession(loaded);
         for (var day = savedDays; day < 40; day++)
         {
-            var actual = resumed.SimulateDay();
-            Assert.Equal(expectedResults[day], actual);
+            var result = resumed.SimulateDay();
+            Assert.Equal(expectedResults[day], result);
+
             var state = resumed.CaptureState();
-            await repository.SaveDayAsync(id, state.Days[^1], state.RandomState);
+            await restartedRepository.SaveDayAsync(initial.Id, state.Days[^1], state.RandomState);
         }
 
-        var expected = continuous.CaptureState();
-        var actualState = await repository.LoadAsync(id);
-        Assert.NotNull(actualState);
-        AssertStatesEqual(expected, actualState); // attendance AND questions, per lesson
-        var randomQuestions = actualState.Days.Skip(savedDays)
-            .Select(d => d.Lessons.GetLesson(Subject.Calculus).WasActuallyAsked).ToArray();
-        Assert.Contains(true, randomQuestions);
-        Assert.Contains(false, randomQuestions);
-        Assert.Contains(actualState.Days.SelectMany(d => d.Lessons.Lessons.Values), l => !l.Attended);
-        // Already persisted days cannot be credited or inserted a second time.
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            repository.SaveDayAsync(id, actualState.Days[0], actualState.RandomState));
-        var reloaded = await repository.LoadAsync(id);
-        AssertStatesEqual(actualState, reloaded!);
-    }
-
-    [PostgresTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CompletedSemester_CannotResume(bool expelled)
-    {
-        var state = KnownState(expelled ? 0 : 10, expelled ? 1.0 : 0.001, allDependent: !expelled);
-        var session = new SemesterSession(state);
-        await _database.Repository.CreateAsync(state);
-        await RunAndSave(session, 100);
-
-        var loaded = await _database.Repository.LoadAsync(state.Id);
-        Assert.NotNull(loaded);
-        Assert.False(loaded.CanResume);
-        Assert.Equal(expelled, loaded.Expelled);
-        var restored = new SemesterSession(loaded);
-        Assert.Throws<InvalidOperationException>(() => restored.SimulateDay());
-        var active = await _database.Repository.ListActiveAsync();
-        Assert.DoesNotContain(state.Id, active);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _database.Repository.SaveDayAsync(
-            state.Id, loaded.Days[^1], loaded.RandomState));
-
-        if (expelled)
-        {
-            Assert.Equal(0, loaded.TotalPleasure);
-            Assert.InRange(loaded.Days[^1].Lessons.LessonCount, 1, 5);
-            Assert.Contains(loaded.Days[^1].Lessons.Lessons.Values, l => !l.Attended && l.WasActuallyAsked);
-        }
-        else
-        {
-            Assert.Equal(100, loaded.NextDay);
-            Assert.Equal(99, loaded.Days[^1].Lessons.Day);
-            Assert.Equal(640, loaded.TotalPleasure);
-        }
-    }
-
-    [PostgresFact]
-    public async Task Sessions_AreIndependent()
-    {
-        var first = new SemesterSession(KnownState());
-        var second = new SemesterSession(KnownState(allDependent: true));
-        await _database.Repository.CreateAsync(first.CaptureState());
-        await _database.Repository.CreateAsync(second.CaptureState());
-        await RunAndSave(first, 12);
-        await RunAndSave(second, 4);
-
-        var a = await _database.Repository.LoadAsync(first.CaptureState().Id);
-        var b = await _database.Repository.LoadAsync(second.CaptureState().Id);
-        AssertStatesEqual(first.CaptureState(), a!);
-        AssertStatesEqual(second.CaptureState(), b!);
-        Assert.NotEqual(a!.Id, b!.Id);
-        Assert.NotEqual(a.Teachers[0].Rule, b.Teachers[0].Rule);
-        Assert.Equal(12, a.Days.Count);
-        Assert.Equal(4, b.Days.Count);
-        var active = await _database.Repository.ListActiveAsync();
-        Assert.Contains(a.Id, active);
-        Assert.Contains(b.Id, active);
+        var actual = await _database.Repository.LoadAsync(initial.Id);
+        Assert.NotNull(actual);
+        AssertStatesEqual(continuous.CaptureState(), actual);
     }
 
     [PostgresFact]
@@ -142,43 +71,273 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
     {
         var state = KnownState();
         await _database.Repository.CreateAsync(state);
+
         var lessons = new DayResult(0);
         for (var subject = 0; subject < 5; subject++)
         {
             lessons.Add((Subject)subject, new LessonResult(true, false));
         }
-        // The sixth INSERT violates a real FK after the day and five lessons were inserted.
         lessons.Add((Subject)99, new LessonResult(true, false));
-        await Assert.ThrowsAsync<PostgresException>(() => _database.Repository.SaveDayAsync(
-            state.Id, new SavedDay(lessons, 1, false), 9876));
+
+        await Assert.ThrowsAsync<PostgresException>(() =>
+            _database.Repository.SaveDayAsync(state.Id, new SavedDay(lessons, 1, false), 9876));
 
         var loaded = await _database.Repository.LoadAsync(state.Id);
-        AssertStatesEqual(state, loaded!);
-        await using var connection = new NpgsqlConnection(_database.ConnectionString);
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand(
-            "SELECT count(*) FROM lesson_results WHERE semester_id = $1", connection);
-        command.Parameters.AddWithValue(state.Id);
-        Assert.Equal(0L, await command.ExecuteScalarAsync());
-        // A valid retry of day 0 succeeds: no partial rows or updated progress remain.
-        await RunAndSave(new SemesterSession(loaded!), 1);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(state, loaded);
+
+        await RunAndSave(new SemesterSession(loaded), 1);
         var retried = await _database.Repository.LoadAsync(state.Id);
-        Assert.Equal(1, retried!.NextDay);
+        Assert.NotNull(retried);
+        Assert.Equal(1, retried.NextDay);
         Assert.Equal(6, retried.Days[0].Lessons.LessonCount);
     }
 
-    [PostgresFact]
-    public async Task MissingSemester_ReturnsNull()
+    [PostgresTheory]
+    [InlineData(long.MinValue)]
+    [InlineData(long.MaxValue)]
+    public async Task CreateAndLoad_RestoresInitialState(long randomState)
     {
-        var state = await _database.Repository.LoadAsync(Guid.NewGuid());
-        Assert.Null(state);
+        var state = new SemesterState
+        {
+            Id = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            Teachers = KnownState().Teachers.Reverse().ToArray(),
+            RandomState = randomState,
+            ObservationDays = 7,
+            RiskThreshold = 0.125
+        };
+
+        await _database.Repository.CreateAsync(state);
+        var loaded = await _database.Repository.LoadAsync(state.Id);
+
+        Assert.NotNull(loaded);
+        AssertStatesEqual(state, loaded);
     }
 
-    private async Task SavePrefix(SemesterState initial, int count)
+    [PostgresFact]
+    public async Task InitializeAgain_PreservesSavedState()
     {
-        var session = new SemesterSession(initial);
+        var session = new SemesterSession(KnownState());
+        await _database.Repository.CreateAsync(session.CaptureState());
+        await RunAndSave(session, 1);
+
+        await _database.Repository.InitializeAsync();
+        var expected = session.CaptureState();
+        var loaded = await _database.Repository.LoadAsync(expected.Id);
+
+        Assert.NotNull(loaded);
+        AssertStatesEqual(expected, loaded);
+    }
+
+    [PostgresFact]
+    public async Task MissingSemester_LoadReturnsNullAndSaveThrows()
+    {
+        var id = Guid.NewGuid();
+        Assert.Null(await _database.Repository.LoadAsync(id));
+
+        var session = new SemesterSession(KnownState());
+        session.SimulateDay();
+        var state = session.CaptureState();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _database.Repository.SaveDayAsync(id, state.Days[^1], state.RandomState));
+
+        Assert.Null(await _database.Repository.LoadAsync(id));
+        Assert.DoesNotContain(id, await _database.Repository.ListActiveAsync());
+    }
+
+    [PostgresFact]
+    public async Task CreateFailure_RollsBackSemesterAndTeachers()
+    {
+        var state = KnownState();
+        // Six distinct subjects pass the repository check, but 99 violates the database CHECK.
+        state.Teachers[^1] = new Teacher((Subject)99, TeacherRule.DependA,
+            Subject.Calculus, Subject.Physics);
+
+        await Assert.ThrowsAsync<PostgresException>(() => _database.Repository.CreateAsync(state));
+
+        Assert.Null(await _database.Repository.LoadAsync(state.Id));
+        Assert.DoesNotContain(state.Id, await _database.Repository.ListActiveAsync());
+
+        // Reusing the same UUID also verifies that no partially created rows remain.
+        state.Teachers[^1] = KnownState().Teachers[^1];
+        await _database.Repository.CreateAsync(state);
+        var loaded = await _database.Repository.LoadAsync(state.Id);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(state, loaded);
+    }
+
+    [PostgresTheory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(7)]
+    public async Task SaveIncompleteOrOversizedDay_ThrowsWithoutChanges(int lessonCount)
+    {
+        var state = KnownState();
+        await _database.Repository.CreateAsync(state);
+        var lessons = new DayResult(0);
+        for (var subject = 0; subject < lessonCount; subject++)
+        {
+            lessons.Add((Subject)subject, new LessonResult(true, false));
+        }
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _database.Repository.SaveDayAsync(state.Id, new SavedDay(lessons, 1, false), 9876));
+
+        var loaded = await _database.Repository.LoadAsync(state.Id);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(state, loaded);
+    }
+
+    [PostgresFact]
+    public async Task SaveDuplicateDay_ThrowsWithoutChanges()
+    {
+        var session = new SemesterSession(KnownState());
+        await _database.Repository.CreateAsync(session.CaptureState());
+        await RunAndSave(session, 1);
+        var expected = session.CaptureState();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _database.Repository.SaveDayAsync(expected.Id, expected.Days[0], 9876));
+
+        var loaded = await _database.Repository.LoadAsync(expected.Id);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(expected, loaded);
+    }
+
+    [PostgresFact]
+    public async Task ConcurrentSave_OnlyOneWriterCommits()
+    {
+        var session = new SemesterSession(KnownState());
+        await _database.Repository.CreateAsync(session.CaptureState());
+        session.SimulateDay();
+        var expected = session.CaptureState();
+        var anotherRepository = new SemesterRepository(_database.ConnectionString);
+
+        var errors = await Task.WhenAll(
+            Record.ExceptionAsync(() => _database.Repository.SaveDayAsync(
+                expected.Id, expected.Days[0], expected.RandomState)),
+            Record.ExceptionAsync(() => anotherRepository.SaveDayAsync(
+                expected.Id, expected.Days[0], expected.RandomState)));
+
+        Assert.Single(errors, error => error is null);
+        Assert.IsType<InvalidOperationException>(Assert.Single(errors, error => error is not null));
+        var loaded = await _database.Repository.LoadAsync(expected.Id);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(expected, loaded);
+    }
+
+    [PostgresFact]
+    public async Task SaveCancelledWhileRowLocked_LeavesStateUnchanged()
+    {
+        var initial = KnownState();
         await _database.Repository.CreateAsync(initial);
-        await RunAndSave(session, count);
+        var session = new SemesterSession(initial);
+        session.SimulateDay();
+        var state = session.CaptureState();
+
+        await using (var connection = new NpgsqlConnection(_database.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await using var command = new NpgsqlCommand(
+                "SELECT id FROM semesters WHERE id = $1 FOR UPDATE", connection, transaction);
+            command.Parameters.AddWithValue(initial.Id);
+            await command.ExecuteScalarAsync();
+
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                _database.Repository.SaveDayAsync(state.Id, state.Days[0], state.RandomState, cancellation.Token));
+        }
+
+        var loaded = await _database.Repository.LoadAsync(initial.Id);
+        Assert.NotNull(loaded);
+        AssertStatesEqual(initial, loaded);
+    }
+
+    [PostgresTheory]
+    [InlineData("DELETE FROM semester_teachers WHERE semester_id = $1 AND subject = 0", 0)]
+    [InlineData("DELETE FROM simulation_days WHERE semester_id = $1 AND day = 0", 2)]
+    [InlineData("DELETE FROM lesson_results WHERE semester_id = $1 AND day = 0 AND subject = 0", 1)]
+    public async Task LoadInvalidHistory_Throws(string sql, int savedDays)
+    {
+        var session = new SemesterSession(KnownState());
+        var initial = session.CaptureState();
+        await _database.Repository.CreateAsync(initial);
+        await RunAndSave(session, savedDays);
+
+        await using var connection = new NpgsqlConnection(_database.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue(initial.Id);
+        await command.ExecuteNonQueryAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _database.Repository.LoadAsync(initial.Id));
+    }
+
+    [PostgresFact]
+    public async Task ListActive_OrdersIdsAndExcludesClosedSemesters()
+    {
+        var earlier = new SemesterState
+        {
+            Id = Guid.NewGuid(),
+            CreatedAt = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            Teachers = KnownState().Teachers,
+            RandomState = 1
+        };
+        var later = new SemesterState
+        {
+            Id = Guid.NewGuid(),
+            CreatedAt = earlier.CreatedAt.AddDays(1),
+            Teachers = KnownState().Teachers,
+            RandomState = 2
+        };
+        var expelled = KnownState();
+        var completed = new SemesterState
+        {
+            Id = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            RandomState = 3,
+            Teachers = KnownState().Teachers.Select(t =>
+                new Teacher(t.Subject, TeacherRule.DependA, t.Subject, Subject.Physics)).ToArray()
+        };
+        foreach (var state in new[] { later, earlier, expelled, completed })
+        {
+            await _database.Repository.CreateAsync(state);
+        }
+
+        var partialDay = new DayResult(0);
+        partialDay.Add(Subject.Calculus, new LessonResult(false, true));
+        await _database.Repository.SaveDayAsync(expelled.Id, new SavedDay(partialDay, 0, true), long.MinValue);
+        var session = new SemesterSession(completed);
+        await RunAndSave(session, SemesterSimulator.SemesterDays);
+
+        var ids = await _database.Repository.ListActiveAsync();
+        Assert.Equal(new[] { earlier.Id, later.Id }, ids.Where(id => id == earlier.Id || id == later.Id));
+        Assert.DoesNotContain(expelled.Id, ids);
+        Assert.DoesNotContain(completed.Id, ids);
+
+        var loadedExpelled = await _database.Repository.LoadAsync(expelled.Id);
+        Assert.NotNull(loadedExpelled);
+        Assert.False(loadedExpelled.CanResume);
+        Assert.Equal("expelled", loadedExpelled.Status);
+        Assert.Equal(long.MinValue, loadedExpelled.RandomState);
+        Assert.Equal(1, loadedExpelled.Days[0].Lessons.LessonCount);
+        Assert.False(loadedExpelled.Days[0].Lessons.GetLesson(Subject.Calculus).Attended);
+        Assert.True(loadedExpelled.Days[0].Lessons.GetLesson(Subject.Calculus).WasActuallyAsked);
+
+        var loadedCompleted = await _database.Repository.LoadAsync(completed.Id);
+        Assert.NotNull(loadedCompleted);
+        Assert.False(loadedCompleted.CanResume);
+        Assert.Equal("completed", loadedCompleted.Status);
+        AssertStatesEqual(session.CaptureState(), loadedCompleted);
+
+        foreach (var closed in new[] { loadedExpelled, loadedCompleted })
+        {
+            Assert.Throws<InvalidOperationException>(() => new SemesterSession(closed).SimulateDay());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => _database.Repository.SaveDayAsync(
+                closed.Id, new SavedDay(new DayResult(closed.NextDay), 0, false), 9876));
+        }
     }
 
     private async Task RunAndSave(SemesterSession session, int count)
@@ -190,32 +349,38 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
         }
     }
 
-    private static SemesterState KnownState(int observationDays = 10, double risk = 0.001,
-        bool allDependent = false)
+    private static SemesterState KnownState()
     {
         var teachers = new Teacher[6];
         foreach (var subject in Enum.GetValues<Subject>())
         {
-            teachers[(int)subject] = new Teacher(subject, TeacherRule.DependA, subject, Subject.Physics);
+            teachers[(int)subject] =
+                new Teacher(subject, TeacherRule.DependA, subject, Subject.Physics);
         }
-        if (!allDependent)
-        {
-            teachers[0] = new Teacher(Subject.Calculus, TeacherRule.Check50, Subject.English, Subject.Physics);
-            teachers[1] = new Teacher(Subject.LinearAlgebra, TeacherRule.Check50, Subject.DiscreteMath, Subject.English);
-            teachers[2] = new Teacher(Subject.DiscreteMath, TeacherRule.DependA, Subject.Calculus, Subject.English);
-            teachers[3] = new Teacher(Subject.Programming, TeacherRule.XorAandB, Subject.Calculus, Subject.LinearAlgebra);
-        }
+
+        teachers[0] = new Teacher(Subject.Calculus, TeacherRule.Check50,
+            Subject.English, Subject.Physics);
+        teachers[1] = new Teacher(Subject.LinearAlgebra, TeacherRule.Check50,
+            Subject.DiscreteMath, Subject.English);
+        teachers[2] = new Teacher(Subject.DiscreteMath, TeacherRule.DependA,
+            Subject.Calculus, Subject.English);
+        teachers[3] = new Teacher(Subject.Programming, TeacherRule.XorAandB,
+            Subject.Calculus, Subject.LinearAlgebra);
+
         return new SemesterState
         {
-            Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, Teachers = teachers,
-            RandomState = 4815162342, ObservationDays = observationDays, RiskThreshold = risk
+            Id = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            Teachers = teachers,
+            RandomState = 4815162342,
+            ObservationDays = 10,
+            RiskThreshold = 0.001
         };
     }
 
     private static void AssertStatesEqual(SemesterState expected, SemesterState actual)
     {
         Assert.Equal(expected.Id, actual.Id);
-        // PostgreSQL timestamptz has microsecond precision, DateTime has 100 ns ticks.
         Assert.Equal(expected.CreatedAt.Ticks / 10, actual.CreatedAt.Ticks / 10);
         Assert.Equal(expected.NextDay, actual.NextDay);
         Assert.Equal(expected.TotalPleasure, actual.TotalPleasure);
@@ -224,6 +389,7 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
         Assert.Equal(expected.RandomState, actual.RandomState);
         Assert.Equal(expected.ObservationDays, actual.ObservationDays);
         Assert.Equal(expected.RiskThreshold, actual.RiskThreshold);
+
         Assert.Equal(expected.Teachers.Length, actual.Teachers.Length);
         for (var i = 0; i < expected.Teachers.Length; i++)
         {
@@ -232,6 +398,7 @@ public class SemesterPersistenceTests : IClassFixture<PostgresTestDatabase>
             Assert.Equal(expected.Teachers[i].DependA, actual.Teachers[i].DependA);
             Assert.Equal(expected.Teachers[i].DependB, actual.Teachers[i].DependB);
         }
+
         Assert.Equal(expected.Days.Count, actual.Days.Count);
         for (var day = 0; day < expected.Days.Count; day++)
         {

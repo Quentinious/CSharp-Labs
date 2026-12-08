@@ -3,7 +3,6 @@ namespace Csharp;
 internal  class SimulationService : ISimulationService
 {
     private readonly DaySimulationEngine _engine;
-
     public SimulationService(ITeacherFactory teacherFactory, ISkipStrategy strategy, IRandomSource rand)
     {
         var teachers = teacherFactory.CreateTeachers();

@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <Configurations>Debug;Release;--new-semester</Configurations>
+    <Platforms>AnyCPU</Platforms>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,6 +22,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Csharp\Csharp.csproj" />
+    <ProjectReference Include="..\Lab5.History\Lab5.History.csproj" />
+    <ProjectReference Include="..\Lab5.Teacher\Lab5.Teacher.csproj" />
+    <ProjectReference Include="..\Lab5.Student\Lab5.Student.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,4 +1,5 @@
 using System.Data;
+using Dapper;
 using Npgsql;
 
 namespace Csharp.Persistence;
@@ -21,7 +22,8 @@ internal sealed class SemesterRepository : ISemesterRepository
         using var reader = new StreamReader(stream);
         var sql = await reader.ReadToEndAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await ExecuteAsync(connection, transaction, sql, cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition(sql,
+            transaction: transaction, cancellationToken: cancellationToken));
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -39,22 +41,31 @@ internal sealed class SemesterRepository : ISemesterRepository
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await ExecuteAsync(connection, transaction, """
+
+        await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO semesters
                 (id, created_at, status, next_day, total_pleasure, expelled,
                  random_state, observation_days, risk_threshold)
-            VALUES ($1, $2, 'active', 0, 0, false, $3, $4, $5)
-            """, cancellationToken, state.Id, state.CreatedAt, state.RandomState,
-            state.ObservationDays, state.RiskThreshold);
+            VALUES (@Id, @CreatedAt, 'active', 0, 0, false, @RandomState, @ObservationDays, @RiskThreshold)
+            """, new { state.Id, state.CreatedAt, state.RandomState, state.ObservationDays, state.RiskThreshold },
+            transaction, cancellationToken: cancellationToken));
 
         for (var position = 0; position < state.Teachers.Length; position++)
         {
             var teacher = state.Teachers[position];
-            await ExecuteAsync(connection, transaction, """
+
+            await connection.ExecuteAsync(new CommandDefinition("""
                 INSERT INTO semester_teachers (semester_id, subject, position, rule, depend_a, depend_b)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                """, cancellationToken, state.Id, (int)teacher.Subject, position,
-                (int)teacher.Rule, (int)teacher.DependA, (int)teacher.DependB);
+                VALUES (@Id, @Subject, @Position, @Rule, @DependA, @DependB)
+                """, new
+            {
+                state.Id,
+                teacher.Subject,
+                Position = position,
+                teacher.Rule,
+                teacher.DependA,
+                teacher.DependB
+            }, transaction, cancellationToken: cancellationToken));
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -66,15 +77,19 @@ internal sealed class SemesterRepository : ISemesterRepository
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-       
-        await using (var command = Command(connection, transaction,
-            "SELECT next_day, status FROM semesters WHERE id = $1 FOR UPDATE", id))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+
+        var progress = await connection.QuerySingleOrDefaultAsync<ProgressRow>(new CommandDefinition("""
+            SELECT next_day AS "NextDay", status AS "Status" FROM semesters WHERE id = @Id FOR UPDATE
+            """, new { Id = id }, transaction, cancellationToken: cancellationToken));
+        if (progress is null)
         {
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                throw new InvalidOperationException($"Семестр {id} не найден.");
-            }
+            throw new InvalidOperationException($"Семестр {id} не найден.");
+        }
+
+        if (progress.Status != "active" || progress.NextDay != day.Lessons.Day)
+        {
+            throw new InvalidOperationException(
+                "Семестр завершён или день уже записан другим процессом.");
         }
 
         if (day.Lessons.LessonCount < 1 || day.Lessons.LessonCount > 6 ||
@@ -83,27 +98,43 @@ internal sealed class SemesterRepository : ISemesterRepository
             throw new ArgumentException("день должен содержать шесть занятий");
         }
 
-        await ExecuteAsync(connection, transaction, """
+        await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO simulation_days (semester_id, day, total_pleasure, expelled)
-            VALUES ($1, $2, $3, $4)
-            """, cancellationToken, id, day.Lessons.Day, day.TotalPleasure, day.Expelled);
+            VALUES (@Id, @Day, @TotalPleasure, @Expelled)
+            """, new { Id = id, day.Lessons.Day, day.TotalPleasure, day.Expelled },
+            transaction, cancellationToken: cancellationToken));
 
         foreach (var (subject, lesson) in day.Lessons.Lessons)
         {
-            await ExecuteAsync(connection, transaction, """
+            await connection.ExecuteAsync(new CommandDefinition("""
                 INSERT INTO lesson_results (semester_id, day, subject, attended, was_actually_asked)
-                VALUES ($1, $2, $3, $4, $5)
-                """, cancellationToken, id, day.Lessons.Day, (int)subject,
-                lesson.Attended, lesson.WasActuallyAsked);
+                VALUES (@Id, @Day, @Subject, @Attended, @WasActuallyAsked)
+                """, new
+            {
+                Id = id,
+                day.Lessons.Day,
+                Subject = subject,
+                lesson.Attended,
+                lesson.WasActuallyAsked
+            }, transaction, cancellationToken: cancellationToken));
         }
 
         var nextDay = day.Lessons.Day + 1;
         var status = day.Expelled ? "expelled" : nextDay == 100 ? "completed" : "active";
-        await ExecuteAsync(connection, transaction, """
-            UPDATE semesters SET next_day = $2, total_pleasure = $3, expelled = $4,
-                random_state = $5, status = $6 WHERE id = $1
-            """, cancellationToken, id, nextDay, day.TotalPleasure, day.Expelled, randomState, status);
-        
+
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE semesters SET next_day = @NextDay, total_pleasure = @TotalPleasure, expelled = @Expelled,
+                random_state = @RandomState, status = @Status WHERE id = @Id
+            """, new
+        {
+            Id = id,
+            NextDay = nextDay,
+            day.TotalPleasure,
+            day.Expelled,
+            RandomState = randomState,
+            Status = status
+        }, transaction, cancellationToken: cancellationToken));
+
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -111,81 +142,77 @@ internal sealed class SemesterRepository : ISemesterRepository
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
-        // All four SELECTs see the same snapshot even if another process saves a day.
+
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        SemesterState state;
-        await using (var command = Command(connection, transaction, """
-            SELECT created_at, next_day, total_pleasure, expelled, random_state,
-                observation_days, risk_threshold, random_version FROM semesters WHERE id = $1
-            """, id))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var row = await connection.QuerySingleOrDefaultAsync<SemesterRow>(new CommandDefinition("""
+            SELECT created_at AS "CreatedAt", next_day AS "NextDay", total_pleasure AS "TotalPleasure",
+                expelled AS "Expelled", random_state AS "RandomState", observation_days AS "ObservationDays",
+                risk_threshold AS "RiskThreshold", random_version AS "RandomVersion" FROM semesters WHERE id = @Id
+            """, new { Id = id }, transaction, cancellationToken: cancellationToken));
+        if (row is null)
         {
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return null;
-            }
-            state = new SemesterState
-            {
-                Id = id, CreatedAt = reader.GetDateTime(0), NextDay = reader.GetInt32(1),
-                TotalPleasure = reader.GetInt32(2), Expelled = reader.GetBoolean(3),
-                RandomState = reader.GetInt64(4), ObservationDays = reader.GetInt32(5),
-                RiskThreshold = reader.GetDouble(6), Teachers = new Teacher[6]
-            };
+            return null;
+        }
+        if (row.RandomVersion != 1)
+        {
+            throw new InvalidOperationException(
+                "Неподдерживаемая версия генератора случайности.");
         }
 
-        var count = 0;
-        await using (var command = Command(connection, transaction, """
-            SELECT subject, rule, depend_a, depend_b FROM semester_teachers
-            WHERE semester_id = $1 ORDER BY position
-            """, id))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                state.Teachers[count++] = new Teacher((Subject)reader.GetInt32(0),
-                    (TeacherRule)reader.GetInt32(1), (Subject)reader.GetInt32(2),
-                    (Subject)reader.GetInt32(3));
-            }
-        }
-        if (count != 6)
+        var teachers = (await connection.QueryAsync<Teacher>(new CommandDefinition("""
+            SELECT subject AS "Subject", rule AS "Rule", depend_a AS "DependA", depend_b AS "DependB"
+            FROM semester_teachers WHERE semester_id = @Id ORDER BY position
+            """, new { Id = id }, transaction, cancellationToken: cancellationToken))).ToArray();
+        if (teachers.Length != 6)
         {
             throw new InvalidOperationException("нужны шесть преподавателей.");
         }
 
-        await using (var command = Command(connection, transaction, """
-            SELECT day, total_pleasure, expelled FROM simulation_days WHERE semester_id = $1 ORDER BY day
-            """, id))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var state = new SemesterState
         {
-            while (await reader.ReadAsync(cancellationToken))
+            Id = id,
+            CreatedAt = row.CreatedAt,
+            NextDay = row.NextDay,
+            TotalPleasure = row.TotalPleasure,
+            Expelled = row.Expelled,
+            RandomState = row.RandomState,
+            ObservationDays = row.ObservationDays,
+            RiskThreshold = row.RiskThreshold,
+            Teachers = teachers
+        };
+
+        var days = await connection.QueryAsync<DayRow>(new CommandDefinition("""
+            SELECT day AS "Day", total_pleasure AS "TotalPleasure", expelled AS "Expelled"
+            FROM simulation_days WHERE semester_id = @Id ORDER BY day
+            """, new { Id = id }, transaction, cancellationToken: cancellationToken));
+        foreach (var day in days)
+        {
+            if (day.Day != state.Days.Count)
             {
-                var day = reader.GetInt32(0);
-                if (day != state.Days.Count)
-                {
-                    throw new InvalidOperationException("пропущен день истории.");
-                }
-                state.Days.Add(new SavedDay(new DayResult(day), reader.GetInt32(1), reader.GetBoolean(2)));
+                throw new InvalidOperationException("пропущен день истории.");
             }
+            state.Days.Add(new SavedDay(new DayResult(day.Day), day.TotalPleasure, day.Expelled));
         }
 
-        await using (var command = Command(connection, transaction, """
-            SELECT day, subject, attended, was_actually_asked FROM lesson_results
-            WHERE semester_id = $1 ORDER BY day, subject
-            """, id))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var lessons = await connection.QueryAsync<LessonRow>(new CommandDefinition("""
+            SELECT day AS "Day", subject AS "Subject", attended AS "Attended", was_actually_asked AS "WasActuallyAsked"
+            FROM lesson_results WHERE semester_id = @Id ORDER BY day, subject
+            """, new { Id = id }, transaction, cancellationToken: cancellationToken));
+        foreach (var lesson in lessons)
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                state.Days[reader.GetInt32(0)].Lessons.Add((Subject)reader.GetInt32(1),
-                    new LessonResult(reader.GetBoolean(2), reader.GetBoolean(3)));
-            }
+            state.Days[lesson.Day].Lessons.Add(lesson.Subject,
+                new LessonResult(lesson.Attended, lesson.WasActuallyAsked));
         }
 
-        if (state.Days.Count != state.NextDay || state.Days.Any(day =>
-                day.Lessons.LessonCount == 0 || (!day.Expelled && day.Lessons.LessonCount != 6)) ||
-            (state.Days.Count > 0))
+        if (state.Days.Count != state.NextDay ||
+            state.Days.Any(day =>
+                day.Lessons.LessonCount == 0 ||
+                (!day.Expelled && day.Lessons.LessonCount != 6)) ||
+            (state.Days.Count > 0 &&
+             (state.Days[^1].TotalPleasure != state.TotalPleasure ||
+              state.Days[^1].Expelled != state.Expelled)))
         {
-            throw new InvalidOperationException("прогресс и история не совпадают.");
+            throw new InvalidOperationException("Прогресс и история не совпадают.");
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -196,32 +223,20 @@ internal sealed class SemesterRepository : ISemesterRepository
     {
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(
-            "SELECT id FROM semesters WHERE status = 'active' ORDER BY created_at, id", connection);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var ids = new List<Guid>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            ids.Add(reader.GetGuid(0));
-        }
-        return ids;
+
+        var ids = await connection.QueryAsync<Guid>(new CommandDefinition(
+            "SELECT id FROM semesters WHERE status = 'active' ORDER BY created_at, id",
+            cancellationToken: cancellationToken));
+        return ids.ToList();
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        string sql, params object[] values)
-    {
-        var command = new NpgsqlCommand(sql, connection, transaction);
-        foreach (var value in values)
-        {
-            command.Parameters.AddWithValue(value);
-        }
-        return command;
-    }
+    
+    private sealed record ProgressRow(int NextDay, string Status);
 
-    private static async Task ExecuteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        string sql, CancellationToken cancellationToken, params object[] values)
-    {
-        await using var command = Command(connection, transaction, sql, values);
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
+    private sealed record SemesterRow(DateTime CreatedAt, int NextDay, int TotalPleasure, bool Expelled,
+        long RandomState, int ObservationDays, double RiskThreshold, int RandomVersion);
+
+    private sealed record DayRow(int Day, int TotalPleasure, bool Expelled);
+
+    private sealed record LessonRow(int Day, Subject Subject, bool Attended, bool WasActuallyAsked);
 }

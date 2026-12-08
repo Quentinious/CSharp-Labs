@@ -21,7 +21,6 @@ internal sealed class SavedDay
     public DayResult Lessons { get; }
     public int TotalPleasure { get; }
     public bool Expelled { get; }
-
     public SavedDay(DayResult lessons, int totalPleasure, bool expelled)
     {
         Lessons = lessons;

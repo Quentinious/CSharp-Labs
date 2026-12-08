@@ -20,7 +20,7 @@ internal sealed class PersistentSimulationService
     {
         if (_saveFailed)
         {
-            throw new InvalidOperationException("После ошибки сохранения загрузите семестр из БД заново.");
+            throw new InvalidOperationException("Ошибка сохранения");
         }
         cancellationToken.ThrowIfCancellationRequested();
         var result = _session.SimulateDay();
@@ -31,7 +31,6 @@ internal sealed class PersistentSimulationService
         }
         catch
         {
-            // Never continue from unsaved in-memory progress, including an ambiguous commit.
             _saveFailed = true;
             throw;
         }

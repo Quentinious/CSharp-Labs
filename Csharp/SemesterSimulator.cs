@@ -3,7 +3,6 @@ namespace Csharp;
 internal sealed class SemesterSimulator
 {
     public const int SemesterDays = 100;
-
     private readonly DaySimulationEngine _engine;
     private SemesterResult? _result;
 

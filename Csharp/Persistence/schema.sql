@@ -45,5 +45,5 @@ CREATE TABLE IF NOT EXISTS lesson_results (
     FOREIGN KEY (semester_id, subject) REFERENCES semester_teachers(semester_id, subject)
 );
 
--- Composite primary keys above also index the leading foreign-key columns.
+
 CREATE INDEX IF NOT EXISTS lesson_results_teacher_idx ON lesson_results(semester_id, subject);
