@@ -1,0 +1,13 @@
+﻿<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lab5 - All" type="CompoundRunConfigurationType">
+    <toRun name="Lab5 - History" type="DotNetProject" />
+    <toRun name="Lab5 - Student" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher Calculus" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher DiscreteMath" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher English" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher LinearAlgebra" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher Physics" type="DotNetProject" />
+    <toRun name="Lab5 - Teacher Programming" type="DotNetProject" />
+    <method v="2" />
+  </configuration>
+</component>

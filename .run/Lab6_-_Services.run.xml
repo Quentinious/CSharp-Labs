@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Lab6 - Services" type="CompoundRunConfigurationType">
+    <toRun name="Lab6 - History" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher Calculus" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher LinearAlgebra" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher DiscreteMath" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher Programming" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher Physics" type="DotNetProject" />
+    <toRun name="Lab6 - Teacher English" type="DotNetProject" />
+    <method v="2" />
+  </configuration>
+</component>

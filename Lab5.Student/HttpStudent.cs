@@ -9,32 +9,43 @@ internal sealed class HttpStudent(
     ISkipStrategy strategy,
     HttpClient client,
     Uri historyUrl,
-    IReadOnlyDictionary<Subject, Uri> teacherUrls)
+    IReadOnlyDictionary<Subject, Uri> teacherUrls,
+    DayCompletionConsumer? completion = null,
+    StudentSemester? checkpoint = null)
 {
     private static readonly Subject[] Subjects = Enum.GetValues<Subject>();
     private readonly StudentHistory _history = new();
     private int _pleasure;
     private bool _expelled;
-    private bool[]? _attendance;
+    private bool[]? _attendance = checkpoint?.State.PendingAttendance;
 
     public async Task<DaySimulationResult> SimulateDayAsync(CancellationToken cancellationToken = default)
     {
         var day = _history.Days.Count;
-        if (_expelled || day >= SemesterRoutes.SemesterDays)
+        if (_expelled || day >= (checkpoint?.State.TargetDays ?? SemesterRoutes.SemesterDays))
         {
             throw new InvalidOperationException("Семестр завершён.");
         }
 
-        _attendance ??= strategy.DecideDay(day, _history);
-
         var attendance = _attendance;
-        
-        if (attendance is null || attendance.Length != Subjects.Length)
+        if (attendance is null)
         {
-            throw new ArgumentException("Стратегия должна вернуть решение для всех шести предметов.");
+            attendance = strategy.DecideDay(day, _history);
+            if (attendance is null || attendance.Length != Subjects.Length)
+            {
+                throw new ArgumentException("Стратегия должна вернуть решение для всех шести предметов.");
+            }
+
+            if (checkpoint is not null)
+            {
+                await checkpoint.SaveAttendanceAsync(day, attendance, cancellationToken);
+            }
+
+            _attendance = attendance;
         }
 
-        var lessons = new List<LessonOutcome>();
+        completion?.BeginDay(day);
+        var lessons = completion is null ? new List<LessonOutcome>() : null;
         var dayResult = new DayResult(day);
         
         foreach (var subject in Subjects)
@@ -51,7 +62,7 @@ internal sealed class HttpStudent(
                 throw new InvalidDataException($"Преподаватель {subject} ({url}) вернул неожиданный ответ.");
             }
 
-            lessons.Add(outcome);
+            lessons?.Add(outcome);
             var lesson = new LessonResult(outcome.Attended, outcome.Asked);
             dayResult.Add(subject, lesson);
             if (lesson.CausesExpulsion)
@@ -60,17 +71,75 @@ internal sealed class HttpStudent(
             }
         }
 
-        var historyDayUrl = new Uri(historyUrl, SemesterRoutes.Day(semesterId, day));
-        var outcomes = new DayOutcomes(lessons.ToArray());
-        using var saved = await SendWithRetryAsync(
-            () => client.PutAsJsonAsync(historyDayUrl, outcomes, cancellationToken), historyDayUrl, cancellationToken);
+        if (completion is null)
+        {
+            var historyDayUrl = new Uri(historyUrl, SemesterRoutes.Day(semesterId, day));
+            var outcomes = new DayOutcomes(lessons!.ToArray());
+            using var saved = await SendWithRetryAsync(
+                () => client.PutAsJsonAsync(historyDayUrl, outcomes, cancellationToken), historyDayUrl, cancellationToken);
+        }
+        else
+        {
+            await completion.WaitForDayCompletedAsync(day, cancellationToken);
+        }
 
         var result = dayResult.GetSimulationResult(_pleasure);
+        if (checkpoint is not null)
+        {
+            await checkpoint.CompleteDayAsync(result, cancellationToken);
+        }
+
         _history.Add(dayResult);
         _attendance = null;
         _pleasure = result.TotalPleasure;
         _expelled = result.Expelled;
         return result;
+    }
+
+    public async Task RestoreHistoryAsync(CancellationToken cancellationToken)
+    {
+        if (checkpoint is null)
+        {
+            return;
+        }
+
+        var saved = checkpoint.State;
+        for (int day = 0; day < saved.NextDay; day++)
+        {
+            var url = new Uri(historyUrl, SemesterRoutes.Day(semesterId, day));
+            using var response = await SendWithRetryAsync(() => client.GetAsync(url, cancellationToken), url, cancellationToken);
+            var outcomes = await response.Content.ReadFromJsonAsync<DayOutcomes>(cancellationToken);
+            if (outcomes?.Lessons is not { Length: > 0 and <= 6 } lessons)
+            {
+                throw new InvalidDataException($"История вернула неполные результаты дня {day}.");
+            }
+
+            var restored = new DayResult(day);
+            foreach (var lesson in lessons)
+            {
+                if (lesson is null || _expelled || lesson.Subject != Subjects[restored.LessonCount])
+                {
+                    throw new InvalidDataException($"История вернула неверный порядок занятий дня {day}.");
+                }
+
+                var result = new LessonResult(lesson.Attended, lesson.Asked);
+                restored.Add(lesson.Subject, result);
+                _expelled = result.CausesExpulsion;
+            }
+
+            if (_expelled ? day != saved.NextDay - 1 : restored.LessonCount != Subjects.Length)
+            {
+                throw new InvalidDataException($"История не соответствует сохранённому прогрессу дня {day}.");
+            }
+
+            _pleasure = restored.GetSimulationResult(_pleasure).TotalPleasure;
+            _history.Add(restored);
+        }
+
+        if ((_pleasure, _expelled) != (saved.TotalPleasure, saved.Expelled))
+        {
+            throw new InvalidDataException("Сохранённый прогресс Student не совпадает с результатами History.");
+        }
     }
 
     private static async Task<HttpResponseMessage> SendWithRetryAsync(Func<Task<HttpResponseMessage>> send, Uri url,

@@ -12,6 +12,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lab5.Teacher", "Lab5.Teache
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lab5.Student", "Lab5.Student\Lab5.Student.csproj", "{086101C0-F0F5-4A4C-8F2D-A1804BFB2B87}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lab6.Messaging", "Lab6.Messaging\Lab6.Messaging.csproj", "{C87DEC4B-1528-468F-98CE-E07E0F6A8288}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -107,6 +109,20 @@ Global
 		{086101C0-F0F5-4A4C-8F2D-A1804BFB2B87}.Release|x86.Build.0 = Release|Any CPU
 		{086101C0-F0F5-4A4C-8F2D-A1804BFB2B87}.--new-semester|Any CPU.ActiveCfg = Debug|Any CPU
 		{086101C0-F0F5-4A4C-8F2D-A1804BFB2B87}.--new-semester|Any CPU.Build.0 = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|x64.Build.0 = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Debug|x86.Build.0 = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|x64.ActiveCfg = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|x64.Build.0 = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|x86.ActiveCfg = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.Release|x86.Build.0 = Release|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.--new-semester|Any CPU.ActiveCfg = Debug|Any CPU
+		{C87DEC4B-1528-468F-98CE-E07E0F6A8288}.--new-semester|Any CPU.Build.0 = Debug|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
