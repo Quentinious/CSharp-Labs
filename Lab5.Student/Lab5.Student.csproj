@@ -7,7 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lab5.Contracts\Lab5.Contracts.csproj" />
+    <ProjectReference Include="..\Lab6.Messaging\Lab6.Messaging.csproj" />
     <None Update="lab5.settings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="lab6.settings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Csharp.Tests" />
   </ItemGroup>
   <ItemGroup>

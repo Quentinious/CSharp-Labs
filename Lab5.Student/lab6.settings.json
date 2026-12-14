@@ -1,0 +1,11 @@
+{
+  "historyUrl": "http://127.0.0.1:5200",
+  "teachers": {
+    "Calculus": "http://127.0.0.1:5201",
+    "LinearAlgebra": "http://127.0.0.1:5202",
+    "DiscreteMath": "http://127.0.0.1:5203",
+    "Programming": "http://127.0.0.1:5204",
+    "Physics": "http://127.0.0.1:5205",
+    "English": "http://127.0.0.1:5206"
+  }
+}

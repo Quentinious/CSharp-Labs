@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lab5.Contracts\Lab5.Contracts.csproj" />
+    <ProjectReference Include="..\Lab6.Messaging\Lab6.Messaging.csproj" />
     <InternalsVisibleTo Include="Csharp.Tests" />
   </ItemGroup>
   <ItemGroup>

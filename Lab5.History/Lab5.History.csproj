@@ -6,8 +6,13 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Lab5.Contracts\Lab5.Contracts.csproj" />
+    <ProjectReference Include="..\Lab6.Messaging\Lab6.Messaging.csproj" />
+    <InternalsVisibleTo Include="Csharp.Tests" />
+    <EmbeddedResource Include="schema.lab6.sql" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Dapper" Version="2.1.89" />
+    <PackageReference Include="Npgsql" Version="10.0.0" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />

@@ -25,6 +25,7 @@
     <ProjectReference Include="..\Lab5.History\Lab5.History.csproj" />
     <ProjectReference Include="..\Lab5.Teacher\Lab5.Teacher.csproj" />
     <ProjectReference Include="..\Lab5.Student\Lab5.Student.csproj" />
+    <ProjectReference Include="..\Lab6.Messaging\Lab6.Messaging.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,11 +1,14 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Csharp;
 using Lab5.Contracts;
+using Npgsql;
 
 namespace Lab5.Teacher;
 
-internal sealed class TeacherLessons(Csharp.Teacher teacher, IRandomSource random)
+internal sealed class TeacherLessons(Csharp.Teacher candidate, IRandomSource random, LessonPublisher? publisher,
+    TeacherRepository? repository, ILogger<TeacherLessons> logger)
 {
     private readonly Dictionary<(Guid Id, int Day), bool> _randomOutcomes = new();
     private readonly object _lock = new();
@@ -16,6 +19,39 @@ internal sealed class TeacherLessons(Csharp.Teacher teacher, IRandomSource rando
         if (!SemesterRoutes.IsValid(id, day))
         {
             return Results.BadRequest();
+        }
+
+        if (repository is not null)
+        {
+            var activity = Activity.Current;
+            activity?.SetTag("semester.id", id.ToString("D"));
+            activity?.SetTag("semester.day", day);
+            activity?.SetTag("lesson.subject", candidate.Subject.ToString());
+            try
+            {
+                var saved = await repository.FindAsync(id, day, cancellationToken);
+                if (saved is not null)
+                {
+                    activity?.AddEvent(new ActivityEvent("teacher.result.reused"));
+                    return await PublishOutcomeAsync(publisher!, id, day, request, saved, cancellationToken);
+                }
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+            {
+                return StorageUnavailable(id, day, ex);
+            }
+        }
+
+        var teacher = repository?.Teacher ?? candidate;
+        if (repository is not null && teacher.Rule == TeacherRule.Check50)
+        {
+            return await SaveAndPublishAsync(repository, id, day, request, () =>
+            {
+                lock (_lock)
+                {
+                    return teacher.WillAsk(day, NoPreviousLesson, random);
+                }
+            }, cancellationToken);
         }
 
         bool asked;
@@ -57,7 +93,53 @@ internal sealed class TeacherLessons(Csharp.Teacher teacher, IRandomSource rando
             }
         }
 
-        return Results.Ok(new LessonOutcome(teacher.Subject, request.Attended, asked));
+        if (repository is null)
+        {
+            return Results.Ok(new LessonOutcome(teacher.Subject, request.Attended, asked));
+        }
+
+        return await SaveAndPublishAsync(repository, id, day, request, () => asked, cancellationToken);
+    }
+
+    private async Task<IResult> SaveAndPublishAsync(TeacherRepository store, Guid id, int day, LessonRequest request,
+        Func<bool> decideAsked, CancellationToken cancellationToken)
+    {
+        LessonOutcome outcome;
+        try
+        {
+            outcome = await store.SaveAsync(id, day, request.Attended, decideAsked, cancellationToken);
+            Activity.Current?.AddEvent(new ActivityEvent("teacher.result.committed"));
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            return StorageUnavailable(id, day, ex);
+        }
+
+        return await PublishOutcomeAsync(publisher!, id, day, request, outcome, cancellationToken);
+    }
+
+    private IResult StorageUnavailable(Guid id, int day, Exception error)
+    {
+        logger.LogWarning("Хранилище Teacher недоступно для семестра {SemesterId}, дня {Day}. Ошибка {Type}.",
+            id, day, error.GetType().Name);
+        return Results.Problem("Не удалось прочитать или сохранить результат занятия в PostgreSQL.", statusCode: 503);
+    }
+
+    private static async Task<IResult> PublishOutcomeAsync(LessonPublisher publisher, Guid id, int day,
+        LessonRequest request, LessonOutcome outcome, CancellationToken cancellationToken)
+    {
+        if (outcome.Attended != request.Attended)
+        {
+            return Results.Problem("Для этого занятия уже сохранено другое решение о посещении.", statusCode: 409);
+        }
+
+        var message = new LessonRecorded(id, day, outcome);
+        if (!await publisher.TryPublishAsync(message, cancellationToken))
+        {
+            return Results.Problem("RabbitMQ не подтвердил публикацию результата занятия.", statusCode: 503);
+        }
+
+        return Results.Ok(outcome);
     }
 
     private static bool NoPreviousLesson(Subject _) =>
